@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>2D Car Game – Never Fully Blocked Lanes</title>
+<style>
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: #222;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100vh;
+  }
+  canvas {
+    background: #222;
+    border: 3px solid #333;
+    display: block;
+    margin-bottom: 12px;
+    touch-action: none;
+  }
+  #blink-popup {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    font-size: 54px;
+    font-family: Arial, sans-serif;
+    color: red;
+    background: transparent;
+    text-align: center;
+    font-weight: bold;
+    z-index: 100;
+    pointer-events: none;
+    display: none;
+    text-shadow: 0 0 36px rgba(0,0,0,0.22);
+    user-select: none;
+  }
+  #win-popup {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 110;
+    display: none;
+    text-align: center;
+    pointer-events: none;
+    user-select: none;
+  }
+  #win-popup-message {
+    color: #34d034;
+    font-size: 44px;
+    font-family: Arial, sans-serif;
+    font-weight: bold;
+    text-shadow: 0 2px 18px #0008;
+    margin-bottom: 16px;
+  }
+  #win-popup-award {
+    max-width: 120px;
+    display: block;
+    margin: 0 auto;
+  }
+  #jump-button {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 1001;
+    background: #03a9f4;
+    color: #fff;
+    border: none;
+    border-radius: 50%;
+    width: 72px;
+    height: 72px;
+    font-size: 22px;
+    box-shadow: 0 8px 24px #0006;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    cursor: pointer;
+    outline: none;
+    transition: background .2s;
+  }
+  #jump-button:active {
+    background: #0284c7;
+  }
+  @media (max-width: 480px) {
+    canvas { width: 98vw !important; }
+    #win-popup-message { font-size: 8vw;}
+    #win-popup-award { max-width: 25vw;}
+    #jump-button {
+      width: 64px;
+      height: 64px;
+      font-size: 18px;
+    }
+  }
+</style>
+</head>
+<body>
+<div style="position:relative;width:400px;max-width:98vw;margin:0 auto;">
+  <canvas id="gameCanvas" width="400" height="600"></canvas>
+  <div id="blink-popup"></div>
+  <div id="win-popup">
+    <div id="win-popup-message">You Are Excellent Driver!</div>
+    <img id="win-popup-award" src="awart.png" alt="Award">
+  </div>
+</div>
+<!-- Jump button at bottom center -->
+<button id="jump-button" title="Jump">JUMP</button>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const popupDiv = document.getElementById('blink-popup');
+const winPopup = document.getElementById('win-popup');
+const jumpButton = document.getElementById('jump-button');
+
+const ROAD_X = 40;
+const ROAD_WIDTH = 320;
+const LANE_COUNT = 3;
+const LANE_WIDTH = ROAD_WIDTH / LANE_COUNT;
+const MAX_TRAFFIC_CARS = 6;
+const BASE_ROAD_SCROLL = 6;
+const BOOST_ROAD_SCROLL = 12;
+const BASE_PLAYER_SPEED = 5;
+const BOOST_PLAYER_SPEED = 10;
+const BASE_TRAFFIC_SPEED = 4;
+const BOOST_TRAFFIC_SPEED = 8;
+let isBoosting = false;
+let SPAWN_SAFE_DIST = 150;
+let TRAFFIC_MIN_VGAP = 120;
+
+const PLAYER_REGION_Y1 = 260;
+const PLAYER_REGION_Y2 = 480;
+
+let score = 0;
+let roadDashOffset = 0;
+let trafficCarsVisible = true;
+
+let rebirths = 2;
+const maxRebirths = 2;
+const rebirthImg = new Image();
+rebirthImg.src = "rebirth.png";
+let rebirthLoaded = false;
+rebirthImg.onload = () => { rebirthLoaded = true; };
+rebirthImg.onerror = () => { rebirthLoaded = false; };
+
+const TRAFFIC_IMAGES = [
+  "cartruck3.png",
+  "cartruck4.png",
+  "cartruck5.png",
+  "cartruck1.png",
+  "cartruck2.png",
+  "chev.png",
+  "sportscar1.png"
+];
+const MAIN_CAR_WIDTH = 70;
+const MAIN_CAR_HEIGHT = 100;
+const car = {
+  width: MAIN_CAR_WIDTH,
+  height: MAIN_CAR_HEIGHT,
+  lane: 1,
+  speed: BASE_PLAYER_SPEED,
+  jumping: false,
+  jumpStart: 0,
+  jumpDuration: 800,
+  jumpHeight: 120,
+  yBase: 0,
+  drawY: 0
+};
+car.x = ROAD_X + car.lane * LANE_WIDTH + (LANE_WIDTH - car.width)/2;
+car.y = canvas.height - 120;
+car.yBase = car.y;
+car.dx = 0;
+
+const playerCarImg = new Image();
+playerCarImg.src = "carmissiles.png";
+let playerCarLoaded = false, playerImgError = false;
+playerCarImg.onload = () => { playerCarLoaded = true; };
+playerCarImg.onerror = () => { playerImgError = true; playerCarLoaded = false; };
+
+function drawRoad() {
+  ctx.fillStyle = "#444";
+  ctx.fillRect(ROAD_X, 0, ROAD_WIDTH, canvas.height);
+  ctx.fillStyle = "#bbb";
+  ctx.fillRect(ROAD_X - 4, 0, 4, canvas.height);
+  ctx.fillRect(ROAD_X + ROAD_WIDTH, 0, 4, canvas.height);
+  ctx.save();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([25, 25]);
+  ctx.lineDashOffset = -roadDashOffset;
+  for(let i=1; i<LANE_COUNT; i++) {
+    const x = ROAD_X + i * LANE_WIDTH;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+function laneToX(lane, width = MAIN_CAR_WIDTH) {
+  return ROAD_X + lane * LANE_WIDTH + (LANE_WIDTH - width)/2;
+}
+function randomLaneButNot(busyLanes=[]) {
+  const choices = [0,1,2].filter(l=>!busyLanes.includes(l));
+  return choices.length > 0 ? choices[Math.floor(Math.random()*choices.length)] : Math.floor(Math.random()*3);
+}
+function initialTrafficCars() {
+  let usedLanes = [];
+  let out = [];
+  for(let i=0;i<3;i++) {
+    let lane = randomLaneButNot(usedLanes);
+    usedLanes.push(lane);
+    let img = TRAFFIC_IMAGES[i%TRAFFIC_IMAGES.length];
+    out.push(new TrafficCar(img, lane, -100-i*250, BASE_TRAFFIC_SPEED));
+  }
+  return out;
+}
+
+function isLaneBlockedInRegion(lane, byCars, regionTop, regionBottom, exceptIdx=-1) {
+  for(let i=0; i<byCars.length; ++i) {
+    if(i === exceptIdx) continue;
+    let c = byCars[i];
+    if(c.lane === lane && c.y + c.height > regionTop && c.y < regionBottom) return true;
+  }
+  return false;
+}
+function getUnblockedLanes(byCars, regionTop, regionBottom, exceptIdx=-1) {
+  let lanes = [];
+  for(let l=0; l<LANE_COUNT; l++) {
+    if(!isLaneBlockedInRegion(l, byCars, regionTop, regionBottom, exceptIdx)) lanes.push(l);
+  }
+  return lanes;
+}
+function findSafeRespawnYandLane(carIdx, width=50, height=100) {
+  for(let tries=0; tries<36; tries++) {
+    let y = -height - Math.floor(Math.random()*200);
+    let candidateLanes = getUnblockedLanes(trafficCars, PLAYER_REGION_Y1, PLAYER_REGION_Y2, carIdx);
+    if(candidateLanes.length > 0) {
+      const lane = candidateLanes[Math.floor(Math.random()*candidateLanes.length)];
+      let overlap = false;
+      for(let i=0; i<trafficCars.length; ++i) {
+        if(i === carIdx) continue;
+        let other = trafficCars[i];
+        if(other.lane === lane && Math.abs(other.y - y) < TRAFFIC_MIN_VGAP) { overlap=true; break; }
+      }
+      if(!overlap) return {lane, y};
+    } else {
+      let openLane = Math.floor(Math.random()*LANE_COUNT);
+      let conflict = false;
+      for(let i=0;i<trafficCars.length;i++) {
+        if(i===carIdx) continue;
+        let other=trafficCars[i];
+        if(other.lane === openLane && Math.abs(other.y-y)<TRAFFIC_MIN_VGAP) conflict=true;
+      }
+      if(!conflict) return {lane: openLane, y};
+    }
+  }
+  return {lane: Math.floor(Math.random()*LANE_COUNT), y: -height};
+}
+
+class TrafficCar {
+  constructor(imgSrc, lane, y, speed) {
+    this.width = 50;
+    this.height = 100;
+    this.imgSrc = imgSrc;
+    this.lane = lane;
+    this.x = laneToX(lane, this.width);
+    this.y = y;
+    this.speed = speed;
+    this.img = new Image();
+    this.loaded = false;
+    this.imgFailed = false;
+    this.img.onload = () => { this.loaded = true; };
+    this.img.onerror = () => { this.imgFailed = true; this.loaded = false; };
+    this.img.src = imgSrc;
+  }
+  update(idx) {
+    if (!trafficCarsVisible) return;
+    this.y += this.speed;
+    if(this.y > canvas.height) {
+      this.respawn(idx);
+      score++;
+      handleScoreEvents();
+    }
+  }
+  respawn(selfIdx) {
+    if (!trafficCarsVisible) return;
+    const nextImg = TRAFFIC_IMAGES[Math.floor(Math.random()*TRAFFIC_IMAGES.length)];
+    if(nextImg !== this.imgSrc) {
+      this.img = new Image();
+      this.img.onload = () => { this.loaded = true; };
+      this.img.onerror = () => { this.imgFailed = true; this.loaded = false; };
+      this.img.src = nextImg;
+      this.imgSrc = nextImg;
+      this.loaded = false;
+      this.imgFailed = false;
+    }
+    const pos = findSafeRespawnYandLane(selfIdx, this.width, this.height);
+    this.lane = pos.lane;
+    this.x = laneToX(this.lane, this.width);
+    this.y = pos.y;
+    this.speed = isBoosting ? BOOST_TRAFFIC_SPEED : BASE_TRAFFIC_SPEED;
+  }
+  draw() {
+    if (!trafficCarsVisible) return;
+    if(this.loaded && !this.imgFailed) {
+      ctx.save();
+      ctx.translate(this.x + this.width/2, this.y + this.height/2);
+      ctx.rotate(Math.PI);
+      ctx.drawImage(this.img, -this.width/2, -this.height/2, this.width, this.height);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.translate(this.x + this.width/2, this.y + this.height/2);
+      ctx.rotate(Math.PI);
+      ctx.fillStyle = ["#fa2","#2af","#c22"][this.lane % 3];
+      ctx.fillRect(-this.width/2, -this.height/2, this.width, this.height);
+      ctx.restore();
+    }
+  }
+}
+const trafficCars = initialTrafficCars();
+
+function setTrafficCarsSpeed(newSpeed) { trafficCars.forEach(c => c.speed = newSpeed); }
+function addTrafficCar() {
+  if(trafficCars.length >= MAX_TRAFFIC_CARS) return;
+  const imgSrc = TRAFFIC_IMAGES[Math.floor(Math.random() * TRAFFIC_IMAGES.length)];
+  const spd = isBoosting ? BOOST_TRAFFIC_SPEED : BASE_TRAFFIC_SPEED;
+  const idx = trafficCars.length;
+  const pos = findSafeRespawnYandLane(idx, 50, 100);
+  const newCar = new TrafficCar(imgSrc, pos.lane, pos.y, spd);
+  trafficCars.push(newCar);
+}
+
+let isPopupActive = false;
+function showBlinkPopup(txt) {
+  if(isPopupActive) return;
+  isPopupActive = true;
+  let count = 0;
+  function showOnce() {
+    popupDiv.innerText = txt;
+    popupDiv.style.display = "block";
+    setTimeout(() => {
+      popupDiv.style.display = "none";
+      count++;
+      if(count < 2) setTimeout(showOnce, 250);
+      else setTimeout(()=>{isPopupActive=false},200);
+    }, 1000);
+  }
+  showOnce();
+}
+
+function handleScoreEvents() {
+  if(score === 50) {
+    SPAWN_SAFE_DIST = 300;
+    showBlinkPopup("" + score);
+    addTrafficCar();
+  }
+  if(score === 100 || score === 130) showBlinkPopup("" + score);
+  if(score === 75) addTrafficCar();
+  else if(score === 90) addTrafficCar();
+  if(score === 100) setTrafficCarsSpeed(isBoosting ? BOOST_TRAFFIC_SPEED+1 : BASE_TRAFFIC_SPEED+1);
+  else if(score === 130) setTrafficCarsSpeed(isBoosting ? BOOST_TRAFFIC_SPEED-1 : Math.max(2, BASE_TRAFFIC_SPEED-1));
+  else if(score >= 150) onWin();
+}
+
+// JUMP FUNCTIONALITY //
+function doJump() {
+  if (car.jumping || isGameOver) return;
+  car.jumping = true;
+  car.jumpStart = performance.now();
+}
+function getCurrentJumpYOffset(now) {
+  if (!car.jumping) return 0;
+  const t = Math.min(1, (now - car.jumpStart) / car.jumpDuration);
+  const y = car.jumpHeight * 4 * t * (1 - t);
+  return y;
+}
+function shouldSkipCollision() {
+  return car.jumping;
+}
+function updateJump(now) {
+  if(car.jumping) {
+    if((now - car.jumpStart) >= car.jumpDuration) {
+      car.jumping = false;
+    }
+  }
+}
+
+function drawPlayerCar() {
+  let jumpY = 0;
+  if(car.jumping) {
+    jumpY = -getCurrentJumpYOffset(performance.now());
+  }
+  car.drawY = car.y + jumpY;
+  if(playerCarLoaded && !playerImgError)
+    ctx.drawImage(playerCarImg, car.x, car.drawY, car.width, car.height);
+  else {
+    ctx.fillStyle = 'green';
+    ctx.fillRect(car.x, car.drawY, car.width, car.height);
+    ctx.fillStyle = 'yellow';
+    ctx.fillRect(car.x + car.width/4, car.drawY + 10, car.width/2, car.height - 20);
+  }
+}
+
+function drawRebirths() {
+  const iconW = 30, iconH = 30, space = 8;
+  let startX = 18;
+  let y = 50;
+  for(let i=0;i<rebirths; i++) {
+    if(rebirthLoaded)
+      ctx.drawImage(rebirthImg, startX + i * (iconW + space), y, iconW, iconH);
+    else {
+      ctx.fillStyle = "#0fc";
+      ctx.fillRect(startX + i * (iconW + space), y, iconW, iconH);
+      ctx.strokeStyle = "#fff";
+      ctx.strokeRect(startX + i * (iconW + space), y, iconW, iconH);
+    }
+  }
+}
+function clear(){ ctx.clearRect(0, 0, canvas.width, canvas.height); }
+function update(){
+  const currentScroll = isBoosting ? BOOST_ROAD_SCROLL : BASE_ROAD_SCROLL;
+  roadDashOffset = (roadDashOffset + currentScroll) % 50;
+
+  car.speed = isBoosting ? BOOST_PLAYER_SPEED : BASE_PLAYER_SPEED;
+  setTrafficCarsSpeed(isBoosting ? BOOST_TRAFFIC_SPEED : BASE_TRAFFIC_SPEED);
+
+  let moveDir = car.dx;
+  if(car.touchDir !== undefined && car.touchDir !== 0) moveDir = car.touchDir;
+  if(moveDir !== 0) {
+    const oldLane = car.lane;
+    car.lane += moveDir;
+    if(car.lane < 0) car.lane = 0;
+    if(car.lane > LANE_COUNT-1) car.lane = LANE_COUNT-1;
+    if(car.lane !== oldLane) {
+      car.x = laneToX(car.lane, car.width);
+      car.dx = 0;
+      car.touchDir = 0;
+    } else {
+      car.dx = 0;
+      car.touchDir = 0;
+    }
+  }
+  for(let i=0; i<trafficCars.length; ++i) {
+    trafficCars[i].update(i);
+  }
+}
+function checkCollision(){
+  if (!trafficCarsVisible) return false;
+  if (shouldSkipCollision()) return false; // skip collision while jumping
+  for(const tCar of trafficCars) {
+    if(car.lane === tCar.lane) {
+      const cx1 = car.x + car.width/2;
+      const cy1 = car.y + car.height/2;
+      const cx2 = tCar.x + tCar.width/2;
+      const cy2 = tCar.y + tCar.height/2;
+      const xSafe = 35, ySafe = 45;
+      if(Math.abs(cx1 - cx2) < xSafe && Math.abs(cy1 - cy2) < ySafe) return true;
+    }
+  }
+  return false;
+}
+let isGameOver = false;
+let rebirthFlicker = 0;
+function gameOver(isExcellent = false) {
+  isGameOver = true;
+  setTimeout(() => {
+    alert("Game Over! Score: " + score);
+    document.location.reload();
+  }, 50);
+}
+function onWin() {
+  isGameOver = true;
+  trafficCarsVisible = false;
+  winPopup.style.display = "block";
+}
+function rebirthResetPlayer() {
+  car.lane = Math.floor(LANE_COUNT / 2);
+  car.x = laneToX(car.lane, car.width);
+  rebirthFlicker = 20;
+}
+
+function gameLoop(now) {
+  if(isGameOver) return;
+  clear();
+  drawRoad();
+
+  updateJump(now || performance.now());
+
+  // ---- Render layer: below logic places jump above trafficcars ----
+  // If jumping, draw all traffic cars first, then the player car over them.
+  // Else, draw player car, then traffic cars.
+  if(car.jumping) {
+    if(trafficCarsVisible) trafficCars.forEach(c => c.draw());
+    drawPlayerCar();
+  } else {
+    if(rebirthFlicker > 0) {
+      if(rebirthFlicker % 2 === 0) drawPlayerCar();
+      rebirthFlicker--;
+    } else drawPlayerCar();
+    if(trafficCarsVisible) trafficCars.forEach(c => c.draw());
+  }
+
+  update();
+
+  ctx.fillStyle = 'white';
+  ctx.font = 'bold 26px Arial';
+  ctx.fillText("Score: " + score, 12, 40);
+  drawRebirths();
+
+  if(checkCollision()) {
+    if(rebirths > 0 && rebirthFlicker === 0) {
+      rebirths--;
+      rebirthResetPlayer();
+    } else if(rebirths <= 0 && rebirthFlicker === 0) {
+      gameOver();
+      return;
+    }
+  }
+  requestAnimationFrame(gameLoop);
+}
+
+// Keyboard controls for lane move and boost
+function keyDownHandler(e) {
+  if(car.dx !== 0 || (car.touchDir !== undefined && car.touchDir !== 0)) return;
+  if(e.key === "ArrowLeft" || e.key === "a"){ car.dx = -1; }
+  else if(e.key === "ArrowRight" || e.key === "d"){ car.dx = 1; }
+  if(e.key === "w" || e.key === "W" || e.key === "ArrowUp") { isBoosting = true; }
+  if(e.key === " " || e.key === "Spacebar") { // Space = Jump
+    doJump();
+    e.preventDefault();
+  }
+}
+function keyUpHandler(e) {
+  if(["ArrowLeft","a","ArrowRight","d"].includes(e.key)) car.dx = 0;
+  if(e.key === "w" || e.key === "W" || e.key === "ArrowUp") { isBoosting = false; }
+}
+document.addEventListener('keydown', keyDownHandler);
+document.addEventListener('keyup', keyUpHandler);
+
+function handleScreenTapHold(x) {
+  const rect = canvas.getBoundingClientRect();
+  const tapX = x - rect.left;
+  const width = rect.width;
+  if(car.dx !== 0 || (car.touchDir !== undefined && car.touchDir !== 0)) return;
+  if (tapX < width/3) car.touchDir = -1;
+  else if (tapX > 2*width/3) car.touchDir = 1;
+}
+function handleBoostStart() { isBoosting = true; }
+function handleBoostEnd() { isBoosting = false; car.touchDir = 0; }
+canvas.addEventListener('touchstart', function(e) {
+  if (e.touches && e.touches[0]) {
+    handleBoostStart();
+    handleScreenTapHold(e.touches[0].clientX);
+  }
+}, {passive:false});
+canvas.addEventListener('mousedown', function(e) {
+  handleBoostStart();
+  handleScreenTapHold(e.clientX);
+});
+canvas.addEventListener('touchend', function(e) {
+  handleBoostEnd();
+}, {passive:false});
+canvas.addEventListener('mouseup', function(e) {
+  handleBoostEnd();
+});
+canvas.addEventListener('mouseleave', function(e) {
+  handleBoostEnd();
+});
+
+// JUMP BUTTON interaction
+jumpButton.addEventListener('click', function(e) {
+  doJump();
+  e.preventDefault();
+});
+jumpButton.addEventListener('touchstart', function(e) {
+  doJump();
+  e.preventDefault();
+});
+
+// Optional: Hide jump button in win popup/game over
+function updateJumpButtonVisibility() {
+  jumpButton.style.display = isGameOver ? "none" : "flex";
+}
+setInterval(updateJumpButtonVisibility, 250);
+
+gameLoop();
+</script>
+</body>
+</html>
